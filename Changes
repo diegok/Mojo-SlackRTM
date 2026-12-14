@@ -1,6 +1,8 @@
 Revision history for Mojo-SlackRTM
 
 {{$NEXT}}
+    - Connect with rtm.connect instead of rtm.start
+    - Retry with exponential backoff (1s to 60s) and honour Retry-After
 
 0.04  2017-06-30 06:20:04 JST
     - Make reconnect a little safer (jberger #2)
