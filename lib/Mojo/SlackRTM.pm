@@ -10,7 +10,7 @@ use Scalar::Util ();
 
 use constant DEBUG => $ENV{MOJO_SLACKRTM_DEBUG};
 
-our $VERSION = '0.05';
+our $VERSION = '0.06';
 
 has ioloop => sub { Mojo::IOLoop->singleton };
 has ua => sub { Mojo::UserAgent->new };
@@ -84,11 +84,14 @@ sub connect {
     my $self = shift;
     my $token = $self->token or die "Missing token";
 
-    $self->ua->get("$SLACK_URL/rtm.start?token=$token" => sub{
+    $self->ua->get("$SLACK_URL/rtm.connect?token=$token" => sub{
         my $tx = pop;
 
         if (my $error = $TX_ERROR->($tx)) {
-            return $self->_retry_later("Failed to get $SLACK_URL/rtm.start?token=XXX: $error");
+            return $self->_retry_later(
+                "Failed to get $SLACK_URL/rtm.connect?token=XXX: $error",
+                $tx->res->headers->header('Retry-After')
+            );
         }
 
         my $metadata = $tx->res->json;
@@ -99,6 +102,7 @@ sub connect {
             my ($ua, $ws) = @_;
             return $self->_retry_later("Unable to open websocket from $url") unless $ws->is_websocket;
             $self->ws($ws);
+            delete $self->{_retry_delay};
             $self->pinger( $self->ioloop->recurring(10 => sub { $self->ping }) );
             $self->ws->on(json => sub { $self->_handle_event(pop) });
             $self->ws->on(finish => sub {
@@ -111,10 +115,17 @@ sub connect {
 
 # Handle connection errors. See connect().
 sub _retry_later {
-    my ( $self, $error ) = @_;
+    my ( $self, $error, $retry_after ) = @_;
     $self->log->fatal($error) && return unless $self->auto_reconnect;
     $self->log->warn($error) if $error;
-    Mojo::IOLoop->timer(1 => sub { $self->connect });
+
+    # Exponential backoff (1s .. 60s), reset once the websocket is open.
+    # Slack's Retry-After wins when it asks for a longer wait.
+    my $delay = $self->{_retry_delay} || 1;
+    $self->{_retry_delay} = $delay * 2 > 60 ? 60 : $delay * 2;
+    $delay = $retry_after if ( $retry_after // '' ) =~ /^\d+$/ && $retry_after > $delay;
+
+    Mojo::IOLoop->timer($delay => sub { $self->connect });
 }
 
 sub finish {
@@ -253,7 +264,7 @@ Mojo::SlackRTM - non-blocking SlackRTM client using Mojo::IOLoop
   use Mojo::SlackRTM;
 
   # get from https://api.slack.com/web#authentication
-  my $token = "xoxb-12345678901-AbCdEfGhIjKlMnoPqRsTuVWx";
+  my $token = "xoxb-your-token";
 
   my $slack = Mojo::SlackRTM->new(token => $token);
   $slack->on(message => sub {
